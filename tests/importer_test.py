@@ -664,6 +664,76 @@ def test_import_json_without_time_filter():
     assert len(series.time) == 7
 
 
+def _write_json_results(path, *metrics):
+    """Writes a result per hour with the given metrics"""
+    import json
+
+    results = [
+        {
+            "timestamp": 1711929600 + i * 3600,
+            "metrics": [{"name": name, "value": value} for name, value in values.items()],
+        }
+        for i, values in enumerate(metrics)
+    ]
+    path.write_text(json.dumps(results))
+    return JsonTestConfig(name="test", file=str(path), base_branch=None)
+
+
+@pytest.mark.parametrize("last_n_points", [1000, 2])
+def test_import_json_result_without_a_metric(tmp_path, last_n_points):
+    test = _write_json_results(
+        tmp_path / "results.json",
+        {"latency": 1.0, "throughput": 10.0},
+        {"latency": 2.0, "throughput": 20.0},
+        {"latency": 3.0, "throughput": 30.0},
+        {"latency": 4.0},
+    )
+    selector = data_selector()
+    selector.since_time = datetime(2024, 4, 1, 0, 0, 0, tzinfo=pytz.UTC)
+    selector.last_n_points = last_n_points
+
+    with pytest.raises(DataImportError) as err:
+        JsonImporter().fetch_data(test, selector=selector)
+    assert "2024-04-01 03:00:00" in err.value.message
+    assert "throughput" in err.value.message
+
+    # The other metrics can still be selected
+    selector.metrics = ["latency"]
+    series = JsonImporter().fetch_data(test, selector=selector)
+    assert series.data == {"latency": [1.0, 2.0, 3.0, 4.0][-last_n_points:]}
+
+
+def test_import_json_last_points_after_adding_a_metric(tmp_path):
+    test = _write_json_results(
+        tmp_path / "results.json",
+        {"latency": 1.0},
+        {"latency": 2.0, "throughput": 20.0},
+        {"latency": 3.0, "throughput": 30.0},
+    )
+    selector = data_selector()
+    selector.since_time = datetime(2024, 4, 1, 0, 0, 0, tzinfo=pytz.UTC)
+    selector.last_n_points = 2
+
+    series = JsonImporter().fetch_data(test, selector=selector)
+    assert series.time == [1711933200, 1711936800]
+    assert series.data == {"latency": [2.0, 3.0], "throughput": [20.0, 30.0]}
+
+
+def test_import_json_ignores_metrics_outside_of_the_time_range(tmp_path):
+    test = _write_json_results(
+        tmp_path / "results.json",
+        {"latency": 1.0, "throughput": 10.0},
+        {"latency": 2.0},
+        {"latency": 3.0},
+    )
+    selector = data_selector()
+    selector.since_time = datetime(2024, 4, 1, 1, 0, 0, tzinfo=pytz.UTC)
+
+    series = JsonImporter().fetch_data(test, selector=selector)
+    assert series.data == {"latency": [2.0, 3.0]}
+    assert list(series.metrics) == ["latency"]
+
+
 def test_import_json_without_attributes(tmp_path):
     import json
 

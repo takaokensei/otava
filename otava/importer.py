@@ -677,6 +677,9 @@ class JsonImporter(Importer):
                     continue
             list_of_json_obj.append(o)
 
+        # Leave last n points:
+        list_of_json_obj = list_of_json_obj[-selector.last_n_points :]
+
         for result in list_of_json_obj:
             time.append(result["timestamp"])
             for metric in result["metrics"]:
@@ -686,19 +689,22 @@ class JsonImporter(Importer):
 
                 data[metric["name"]].append(metric["value"])
                 metrics[metric["name"]] = Metric(1, 1.0)
+
+        # Leave out the metrics that none of the selected results have
+        if list_of_json_obj:
+            data = OrderedDict((name, values) for name, values in data.items() if name in metrics)
+        for o in list_of_json_obj:
+            missing = data.keys() - {metric["name"] for metric in o["metrics"]}
+            if missing:
+                raise DataImportError(
+                    f"Test {test_conf.name}: the result at {format_timestamp(int(o['timestamp']))} "
+                    f"in {test_conf.file} does not have a value for: "
+                    f"{', '.join(sorted(map(str, missing)))}. "
+                    f"Use --metrics to select the metrics that all results have."
+                )
+
         for a in attr_names:
             attributes[a] = [(o.get("attributes") or {}).get(a) for o in list_of_json_obj]
-
-        # Leave last n points:
-        time = time[-selector.last_n_points :]
-        tmp = data
-        data = {}
-        for k, v in tmp.items():
-            data[k] = v[-selector.last_n_points :]
-        tmp = attributes
-        attributes = {}
-        for k, v in tmp.items():
-            attributes[k] = v[-selector.last_n_points :]
 
         return Series(
             test_conf.name,
